@@ -1,0 +1,91 @@
+#!/usr/bin/env tsx
+/**
+ * Spend-grant control-plane demo.
+ *
+ *   npm run grant            # dry-run: enforce + ledger, spends NOTHING
+ *   npm run grant -- --live  # actually settle the allowed calls (needs PRIVATE_KEY)
+ *
+ * Shows the "agent expense account": one scoped grant gates an agent's x402
+ * spending — allowlist, per-call cap, per-day cap — with a receipts ledger,
+ * all in the authorization path (no custodial proxy).
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { yeetful } from "../lib/yeetful";
+import { Ledger, GrantError, type SpendGrant } from "../lib/grant";
+
+function loadEnv() {
+  for (const file of [".env.local", ".env"]) {
+    try {
+      for (const line of readFileSync(join(process.cwd(), file), "utf8").split("\n")) {
+        const m = line.match(/^\s*([\w.]+)\s*=\s*(.*)\s*$/);
+        if (m && !line.trimStart().startsWith("#") && !(m[1] in process.env)) {
+          process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+        }
+      }
+    } catch {
+      /* no env file */
+    }
+  }
+}
+
+const TRIPADVISOR = "https://tripadvisor.x402.paysponge.com/api/v1/location/search?searchQuery=Lisbon&language=en";
+const WOLFRAM = "https://wolframalpha.x402.paysponge.com/v1/result?i=population+of+France"; // NOT on the allowlist
+
+async function main() {
+  loadEnv();
+  const live = process.argv.includes("--live");
+
+  // The grant Yeetful would issue to an agent (here: tight, for a quick demo).
+  const grant: SpendGrant = {
+    id: "grant_demo_travel",
+    allow: ["tripadvisor.x402.paysponge.com", "anthropic.yeetful.com"],
+    cap: { perCallUsd: 0.02, perDayUsd: 0.03 }, // 3 × $0.01 calls, then capped
+    expiresAt: Date.now() + 60 * 60 * 1000, // 1 hour
+  };
+
+  const ledger = new Ledger();
+  const pay = yeetful(grant, { dryRun: !live, ledger, onEvent: (m) => console.log("  " + m) });
+
+  console.log(`\n🔑 Grant ${grant.id}`);
+  console.log(`   allow: ${grant.allow.join(", ")}`);
+  console.log(`   caps:  $${grant.cap.perCallUsd}/call · $${grant.cap.perDayUsd}/day`);
+  console.log(`   mode:  ${live ? "LIVE (settles on Base)" : "dry-run (no spend)"}\n`);
+
+  const attempt = async (label: string, url: string) => {
+    process.stdout.write(`→ ${label}\n`);
+    try {
+      const r = await pay(url);
+      console.log(`  ✅ paid $${r.amountUsd.toFixed(4)}${r.txHash ? ` · tx ${r.txHash.slice(0, 10)}…` : ""} · $${r.remainingTodayUsd.toFixed(2)} left today\n`);
+    } catch (e) {
+      if (e instanceof GrantError) console.log(`  🚫 BLOCKED [${e.code}] ${e.message}\n`);
+      else console.log(`  ⚠️ ${e instanceof Error ? e.message : e}\n`);
+    }
+  };
+
+  // 1) A service not on the allowlist → blocked before any network/payment.
+  await attempt("Wolfram Alpha (not allowlisted)", WOLFRAM);
+
+  // 2–4) Allowed service, within budget.
+  await attempt("TripAdvisor #1", TRIPADVISOR);
+  await attempt("TripAdvisor #2", TRIPADVISOR);
+  await attempt("TripAdvisor #3", TRIPADVISOR);
+
+  // 5) Daily cap now exhausted → blocked.
+  await attempt("TripAdvisor #4 (over daily cap)", TRIPADVISOR);
+
+  // The audit trail.
+  const spent = ledger.spentTodayUsd(grant.id);
+  console.log("─".repeat(56));
+  console.log(`LEDGER · ${grant.id} · spent today $${spent.toFixed(2)} / $${grant.cap.perDayUsd}\n`);
+  for (const e of ledger.all()) {
+    const mark = e.ok ? "✓" : "✗";
+    console.log(`  ${mark} ${new Date(e.ts).toLocaleTimeString()}  ${e.host.padEnd(38)} $${e.amountUsd.toFixed(4)}  ${e.note ?? ""}`);
+  }
+  console.log("");
+}
+
+main().catch((err) => {
+  console.error(`\n✗ ${err instanceof Error ? err.message : String(err)}\n`);
+  process.exit(1);
+});

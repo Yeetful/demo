@@ -1,0 +1,28 @@
+{
+  "name": "yeetful-x402-travel-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An agent that pays for TripAdvisor data and Yeetful's Anthropic inference over x402, then writes you a travel briefing.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "agent": "tsx scripts/run-agent.ts",
+    "wallet": "tsx scripts/wallet.ts",
+    "grant": "tsx scripts/spend-grant-demo.ts"
+  },
+  "dependencies": {
+    "next": "^16.2.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "viem": "^2.21.26"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.7",
+    "@types/react-dom": "^19.0.3",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
