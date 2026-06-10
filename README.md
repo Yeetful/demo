@@ -40,6 +40,13 @@ npm run grant
 npm run grant -- --live
 ```
 
+This prototype has since been **productized as the [`yeetful`](https://www.npmjs.com/package/yeetful)
+npm package** (`yeetful/agent`). The demo consumes it where they overlap: dry-run
+still uses the local prototype (it can price-peek a 402 without paying — the SDK
+always pays), while `--live` pays through the published SDK, so the demo
+exercises exactly what an integrator installs. Smallest standalone integration:
+[Yeetful/example-agent](https://github.com/Yeetful/example-agent).
+
 **Why this matters:** the grant enforces policy in the *authorization* path, not
 the *custody* path. The signer is pluggable — here it's the env burner, but in
 production the same grant maps to an on-chain **Coinbase Smart Wallet Spend

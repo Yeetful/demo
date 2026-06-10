@@ -8,11 +8,20 @@
  * Shows the "agent expense account": one scoped grant gates an agent's x402
  * spending — allowlist, per-call cap, per-day cap — with a receipts ledger,
  * all in the authorization path (no custodial proxy).
+ *
+ * Dry-run uses the local prototype (lib/yeetful.ts), which can price-peek a
+ * 402 challenge without paying. Live mode consumes the PUBLISHED `yeetful`
+ * SDK (yeetful/agent) — the productized version of that prototype — so the
+ * demo exercises exactly what an integrator installs from npm.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { yeetful } from "../lib/yeetful";
-import { Ledger, GrantError, type SpendGrant } from "../lib/grant";
+import { createWalletClient, http } from "viem";
+import { base } from "viem/chains";
+import { yeetful as yeetfulSdk, type Receipt } from "yeetful/agent";
+import { yeetful, type PaidResult } from "../lib/yeetful";
+import { Ledger, type SpendGrant } from "../lib/grant";
+import { getAccount } from "../lib/wallet";
 
 function loadEnv() {
   for (const file of [".env.local", ".env"]) {
@@ -32,6 +41,43 @@ function loadEnv() {
 const TRIPADVISOR = "https://tripadvisor.x402.paysponge.com/api/v1/location/search?searchQuery=Lisbon&language=en";
 const WOLFRAM = "https://wolframalpha.x402.paysponge.com/v1/result?i=population+of+France"; // NOT on the allowlist
 
+/**
+ * Live mode pays through the published SDK. Receipts mirror into the demo's
+ * Ledger so the printed audit trail is identical in both modes; the adapter
+ * keeps the prototype's PaidResult shape so the demo body doesn't fork.
+ */
+function sdkPay(grant: SpendGrant, ledger: Ledger, log: (m: string) => void) {
+  const wallet = createWalletClient({ account: getAccount(), chain: base, transport: http() });
+  let last: Receipt | undefined;
+  const pay = yeetfulSdk({
+    wallet,
+    grant: {
+      id: grant.id,
+      allow: grant.allow,
+      perCallUsd: grant.cap.perCallUsd,
+      perDayUsd: grant.cap.perDayUsd,
+      expiresAt: grant.expiresAt,
+    },
+    onReceipt: (r) => {
+      last = r;
+      ledger.record({ ts: r.ts, grantId: grant.id, host: r.host, amountUsd: r.amountUsd, ok: r.ok, txHash: r.txHash, note: r.note });
+    },
+    onEvent: log,
+  });
+
+  return async (input: string): Promise<PaidResult> => {
+    const res = await pay(input);
+    const data = await res.json().catch(() => null);
+    return {
+      status: res.status,
+      data,
+      amountUsd: last?.ok ? last.amountUsd : 0,
+      txHash: last?.txHash,
+      remainingTodayUsd: pay.remainingTodayUsd(),
+    };
+  };
+}
+
 async function main() {
   loadEnv();
   const live = process.argv.includes("--live");
@@ -45,12 +91,14 @@ async function main() {
   };
 
   const ledger = new Ledger();
-  const pay = yeetful(grant, { dryRun: !live, ledger, onEvent: (m) => console.log("  " + m) });
+  const log = (m: string) => console.log("  " + m);
+  // Dry-run: local prototype (price-peek, no spend). Live: the published SDK.
+  const pay = live ? sdkPay(grant, ledger, log) : yeetful(grant, { dryRun: true, ledger, onEvent: log });
 
   console.log(`\n🔑 Grant ${grant.id}`);
   console.log(`   allow: ${grant.allow.join(", ")}`);
   console.log(`   caps:  $${grant.cap.perCallUsd}/call · $${grant.cap.perDayUsd}/day`);
-  console.log(`   mode:  ${live ? "LIVE (settles on Base)" : "dry-run (no spend)"}\n`);
+  console.log(`   mode:  ${live ? "LIVE via the published yeetful SDK (settles on Base)" : "dry-run via the local prototype (no spend)"}\n`);
 
   const attempt = async (label: string, url: string) => {
     process.stdout.write(`→ ${label}\n`);
@@ -58,8 +106,12 @@ async function main() {
       const r = await pay(url);
       console.log(`  ✅ paid $${r.amountUsd.toFixed(4)}${r.txHash ? ` · tx ${r.txHash.slice(0, 10)}…` : ""} · $${r.remainingTodayUsd.toFixed(2)} left today\n`);
     } catch (e) {
-      if (e instanceof GrantError) console.log(`  🚫 BLOCKED [${e.code}] ${e.message}\n`);
-      else console.log(`  ⚠️ ${e instanceof Error ? e.message : e}\n`);
+      // GrantError from either implementation (local prototype or SDK).
+      if (e instanceof Error && e.name === "GrantError") {
+        console.log(`  🚫 BLOCKED [${(e as Error & { code: string }).code}] ${e.message}\n`);
+      } else {
+        console.log(`  ⚠️ ${e instanceof Error ? e.message : e}\n`);
+      }
     }
   };
 
